@@ -1,15 +1,10 @@
-name: Deploy to Staging (Daily)
+name: Deploy to Staging
 
 on:
-  schedule:
-    # Run daily at 02:00 UTC
-    - cron: '0 2 * * *'
+  push:
+    branches:
+      - main
   workflow_dispatch:
-    inputs:
-      force_deploy:
-        description: 'Deploy even if main has not changed since staging-latest'
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -32,37 +27,18 @@ jobs:
     environment: staging
 
     steps:
-      - name: Checkout main
+      - name: Checkout commit
         uses: actions/checkout@v4
         with:
-          ref: main
           fetch-depth: 0
 
-      - name: Check for changes since staging-latest
-        id: check_diff
-        run: |
-          CURRENT_SHA=$(git rev-parse HEAD)
-          STAGING_SHA=$(git rev-parse refs/tags/staging-latest 2>/dev/null || echo "")
-          echo "current_sha=${CURRENT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "staging_sha=${STAGING_SHA}" >> "$GITHUB_OUTPUT"
-
-          if [ "$CURRENT_SHA" = "$STAGING_SHA" ] && [ "${{ inputs.force_deploy }}" != "true" ]; then
-            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
-            echo "No new commits since staging-latest (${STAGING_SHA}). Skipping deploy."
-          else
-            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
-            echo "Deploying ${CURRENT_SHA} to staging (previous: ${STAGING_SHA:-none})."
-          fi
-
       - name: Authenticate to Google Cloud (Workload Identity Federation)
-        if: steps.check_diff.outputs.should_deploy == 'true'
         uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
       - name: Get GKE credentials
-        if: steps.check_diff.outputs.should_deploy == 'true'
         uses: google-github-actions/get-gke-credentials@v2
         with:
           cluster_name: ${{ env.GKE_CLUSTER_NAME }}
@@ -70,19 +46,16 @@ jobs:
           project_id: ${{ env.GCP_PROJECT_ID }}
 
       - name: Deploy staging overlay
-        if: steps.check_diff.outputs.should_deploy == 'true'
         run: |
           kubectl apply -k kustomize/overlays/staging
 
       - name: Wait for staging rollout
-        if: steps.check_diff.outputs.should_deploy == 'true'
         run: |
           for deploy in $(kubectl get deployments -n "${STAGING_NAMESPACE}" -o name); do
             kubectl rollout status "${deploy}" -n "${STAGING_NAMESPACE}" --timeout=5m
           done
 
       - name: Smoke check staging frontend
-        if: steps.check_diff.outputs.should_deploy == 'true'
         run: |
           FRONTEND_IP=$(kubectl get svc frontend-external -n "${STAGING_NAMESPACE}" -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
           echo "Staging frontend IP: ${FRONTEND_IP}"
@@ -92,11 +65,11 @@ jobs:
           fi
 
       - name: Update staging-latest tag
-        if: steps.check_diff.outputs.should_deploy == 'true'
         run: |
+          CURRENT_SHA=$(git rev-parse HEAD)
           DATE_TAG="staging-$(date -u +%Y%m%d)"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f staging-latest "${{ steps.check_diff.outputs.current_sha }}"
-          git tag -f "${DATE_TAG}" "${{ steps.check_diff.outputs.current_sha }}"
+          git tag -f staging-latest "${CURRENT_SHA}"
+          git tag -f "${DATE_TAG}" "${CURRENT_SHA}"
           git push origin -f refs/tags/staging-latest "refs/tags/${DATE_TAG}"
