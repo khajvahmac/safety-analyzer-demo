@@ -45,3 +45,15 @@ variable "memorystore" {
   type        = bool
   description = "If true, Online Boutique's in-cluster Redis cache will be replaced with a Google Cloud Memorystore Redis cache"
 }
+
+variable "enable_staging" {
+  type        = bool
+  description = "If true, also deploy a staging environment in the staging namespace on the same cluster"
+  default     = true
+}
+
+variable "staging_filepath_manifest" {
+  type        = string
+  description = "Path to staging Kustomize overlay"
+  default     = "../kustomize/overlays/staging"
+}

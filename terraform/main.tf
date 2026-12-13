@@ -93,3 +93,35 @@ resource "kustomization_resource" "p2" {
     kustomization_resource.p1
   ]
 }
+
+# Staging environment (separate namespace in the same GKE cluster)
+data "kustomization_build" "staging" {
+  path = var.staging_filepath_manifest
+}
+
+resource "kustomization_resource" "staging_p0" {
+  for_each = var.enable_staging ? data.kustomization_build.staging.ids_prio[0] : toset([])
+  manifest = data.kustomization_build.staging.manifests[each.value]
+
+  depends_on = [
+    google_container_cluster.my_cluster
+  ]
+}
+
+resource "kustomization_resource" "staging_p1" {
+  for_each = var.enable_staging ? data.kustomization_build.staging.ids_prio[1] : toset([])
+  manifest = data.kustomization_build.staging.manifests[each.value]
+
+  depends_on = [
+    kustomization_resource.staging_p0
+  ]
+}
+
+resource "kustomization_resource" "staging_p2" {
+  for_each = var.enable_staging ? data.kustomization_build.staging.ids_prio[2] : toset([])
+  manifest = data.kustomization_build.staging.manifests[each.value]
+
+  depends_on = [
+    kustomization_resource.staging_p1
+  ]
+}

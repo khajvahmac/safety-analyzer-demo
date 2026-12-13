@@ -1,0 +1,110 @@
+name: Promote Staging to Production (Weekly)
+
+on:
+  schedule:
+    # Run weekly every Monday at 04:00 UTC
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref or tag to promote (defaults to staging-latest)'
+        type: string
+        default: 'staging-latest'
+      force_deploy:
+        description: 'Promote even if staging-latest matches prod-latest'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: promote-prod
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GKE_CLUSTER_NAME: ${{ vars.GKE_CLUSTER_NAME || 'online-boutique' }}
+  GKE_REGION: ${{ vars.GKE_REGION || 'us-central1' }}
+  STAGING_NAMESPACE: staging
+  PROD_NAMESPACE: default
+
+jobs:
+  promote-prod:
+    name: Promote verified staging build to prod
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Checkout verified staging ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'staging-latest' }}
+          fetch-depth: 0
+
+      - name: Check if staging-latest differs from prod-latest
+        id: check_diff
+        run: |
+          TARGET_SHA=$(git rev-parse HEAD)
+          PROD_SHA=$(git rev-parse refs/tags/prod-latest 2>/dev/null || echo "")
+          echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "prod_sha=${PROD_SHA}" >> "$GITHUB_OUTPUT"
+
+          if [ "$TARGET_SHA" = "$PROD_SHA" ] && [ "${{ inputs.force_deploy }}" != "true" ]; then
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "Production is already at ${PROD_SHA}. Skipping promotion."
+          else
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+            echo "Promoting ${TARGET_SHA} to production (previous: ${PROD_SHA:-none})."
+          fi
+
+      - name: Authenticate to Google Cloud (Workload Identity Federation)
+        if: steps.check_diff.outputs.should_deploy == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Get GKE credentials
+        if: steps.check_diff.outputs.should_deploy == 'true'
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ env.GKE_CLUSTER_NAME }}
+          location: ${{ env.GKE_REGION }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Verify staging health before promoting
+        if: steps.check_diff.outputs.should_deploy == 'true'
+        run: |
+          for deploy in $(kubectl get deployments -n "${STAGING_NAMESPACE}" -o name); do
+            kubectl rollout status "${deploy}" -n "${STAGING_NAMESPACE}" --timeout=2m
+          done
+
+      - name: Deploy production overlay
+        if: steps.check_diff.outputs.should_deploy == 'true'
+        run: |
+          kubectl apply -k kustomize/overlays/prod
+
+      - name: Wait for production rollout (with rollback on failure)
+        if: steps.check_diff.outputs.should_deploy == 'true'
+        run: |
+          FAILED=0
+          for deploy in $(kubectl get deployments -n "${PROD_NAMESPACE}" -o name); do
+            if ! kubectl rollout status "${deploy}" -n "${PROD_NAMESPACE}" --timeout=5m; then
+              echo "Rollout failed for ${deploy}; initiating rollback..."
+              kubectl rollout undo "${deploy}" -n "${PROD_NAMESPACE}"
+              FAILED=1
+            fi
+          done
+          exit "${FAILED}"
+
+      - name: Update prod-latest tag
+        if: steps.check_diff.outputs.should_deploy == 'true'
+        run: |
+          DATE_TAG="prod-$(date -u +%Y%m%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f prod-latest "${{ steps.check_diff.outputs.target_sha }}"
+          git tag -f "${DATE_TAG}" "${{ steps.check_diff.outputs.target_sha }}"
+          git push origin -f refs/tags/prod-latest "refs/tags/${DATE_TAG}"
