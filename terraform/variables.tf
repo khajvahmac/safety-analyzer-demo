@@ -57,3 +57,15 @@ variable "staging_filepath_manifest" {
   description = "Path to staging Kustomize overlay"
   default     = "../kustomize/overlays/staging"
 }
+
+variable "staging_frontend_host" {
+  type        = string
+  description = "Hostname or external IP of the staging frontend-external service for Cloud Monitoring uptime checks"
+  default     = "136.64.129.114"
+}
+
+variable "staging_alert_email" {
+  type        = string
+  description = "Optional email address for staging Cloud Monitoring alert notifications"
+  default     = ""
+}
