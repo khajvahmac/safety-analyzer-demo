@@ -4,8 +4,8 @@ namespace: staging
 resources:
 - namespace.yaml
 - ../../base
-components:
-- ../../components/without-loadgenerator
+patches:
+- path: loadgenerator-patch.yaml
 labels:
 - pairs:
     environment: staging
