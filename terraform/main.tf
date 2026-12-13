@@ -58,43 +58,38 @@ resource "google_container_cluster" "my_cluster" {
   ]
 }
 
-# Get credentials for cluster
-module "gcloud" {
-  source  = "terraform-google-modules/gcloud/google"
-  version = "~> 4.0"
-
-  platform              = "linux"
-  additional_components = ["kubectl", "beta"]
-
-  create_cmd_entrypoint = "gcloud"
-  # Module does not support explicit dependency
-  # Enforce implicit dependency through use of local variable
-  create_cmd_body = "container clusters get-credentials ${local.cluster_name} --zone=${var.region} --project=${var.gcp_project_id}"
+# Render Kustomize manifests in-process (no gcloud/kubectl CLI required)
+data "kustomization_overlay" "app" {
+  resources = [
+    var.filepath_manifest
+  ]
+  namespace = var.namespace
 }
 
-# Apply YAML kubernetes-manifest configurations
-resource "null_resource" "apply_deployment" {
-  provisioner "local-exec" {
-    interpreter = ["bash", "-exc"]
-    command     = "kubectl apply -k ${var.filepath_manifest} -n ${var.namespace}"
-  }
+# Apply Kubernetes resources natively via kustomization provider
+resource "kustomization_resource" "p0" {
+  for_each = data.kustomization_overlay.app.ids_prio[0]
+  manifest = data.kustomization_overlay.app.manifests[each.value]
 
   depends_on = [
-    module.gcloud
+    google_container_cluster.my_cluster
   ]
 }
 
-# Wait condition for all Pods to be ready before finishing
-resource "null_resource" "wait_conditions" {
-  provisioner "local-exec" {
-    interpreter = ["bash", "-exc"]
-    command     = <<-EOT
-    kubectl wait --for=condition=AVAILABLE apiservice/v1beta1.metrics.k8s.io --timeout=180s
-    kubectl wait --for=condition=ready pods --all -n ${var.namespace} --timeout=280s
-    EOT
-  }
+resource "kustomization_resource" "p1" {
+  for_each = data.kustomization_overlay.app.ids_prio[1]
+  manifest = data.kustomization_overlay.app.manifests[each.value]
 
   depends_on = [
-    resource.null_resource.apply_deployment
+    kustomization_resource.p0
+  ]
+}
+
+resource "kustomization_resource" "p2" {
+  for_each = data.kustomization_overlay.app.ids_prio[2]
+  manifest = data.kustomization_overlay.app.manifests[each.value]
+
+  depends_on = [
+    kustomization_resource.p1
   ]
 }

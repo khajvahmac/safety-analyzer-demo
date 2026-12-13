@@ -18,10 +18,44 @@ terraform {
       source  = "hashicorp/google"
       version = "7.46.2"
     }
+    kustomization = {
+      source  = "kbst/kustomization"
+      version = "~> 0.9.6"
+    }
   }
 }
 
 provider "google" {
   project = var.gcp_project_id
   region  = var.region
+}
+
+data "google_client_config" "default" {}
+
+provider "kustomization" {
+  kubeconfig_raw = yamlencode({
+    apiVersion = "v1"
+    kind       = "Config"
+    clusters = [{
+      name = google_container_cluster.my_cluster.name
+      cluster = {
+        server                     = "https://${google_container_cluster.my_cluster.endpoint}"
+        certificate-authority-data = google_container_cluster.my_cluster.master_auth[0].cluster_ca_certificate
+      }
+    }]
+    contexts = [{
+      name = google_container_cluster.my_cluster.name
+      context = {
+        cluster = google_container_cluster.my_cluster.name
+        user    = "terraform"
+      }
+    }]
+    current-context = google_container_cluster.my_cluster.name
+    users = [{
+      name = "terraform"
+      user = {
+        token = data.google_client_config.default.access_token
+      }
+    }]
+  })
 }
